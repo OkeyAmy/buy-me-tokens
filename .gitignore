@@ -1,0 +1,15 @@
+node_modules
+.next
+.pglite
+.env
+.env.local
+*.tsbuildinfo
+next-env.d.ts
+test-results
+public/uploads
+stellar/target
+
+# Local-only: project uses npm (package-lock.json), not pnpm
+pnpm-lock.yaml
+pnpm-workspace.yaml
+!.env.example

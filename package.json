@@ -1,0 +1,39 @@
+{
+  "name": "buy-me-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:local": "node scripts/local-db.mjs",
+    "contracts:test": "cargo test --manifest-path stellar/Cargo.toml",
+    "contracts:build": "cd stellar && stellar contract build"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.3.0",
+    "@vercel/blob": "^1.0.0",
+    "jose": "^6.2.12",
+    "lucide-react": "^0.525.0",
+    "next": "15.5.25",
+    "postgres": "^3.4.9",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.8",
+    "@electric-sql/pglite-socket": "^0.2.11",
+    "@playwright/test": "^1.50.0",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "postcss": "^8.5.23",
+    "tailwindcss": "^3.4.1",
+    "typescript": "^5",
+    "vitest": "^4.1.11"
+  }
+}
