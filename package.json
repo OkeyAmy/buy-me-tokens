@@ -14,7 +14,7 @@
     "contracts:build": "cd stellar && stellar contract build"
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^13.3.0",
+    "@stellar/stellar-sdk": "^17.5.0",
     "@vercel/blob": "^1.0.0",
     "jose": "^6.2.12",
     "lucide-react": "^0.525.0",
