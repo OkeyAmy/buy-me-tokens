@@ -150,3 +150,10 @@ export async function paymentStatus(ref: string): Promise<{ status: string; amou
     select p.status, p.amount_ngn, c.username from payments p left join creators c on c.user_id = p.creator_id where p.ref = ${ref}`;
   return r ? { status: r.status, amountNgn: Number(r.amount_ngn), creatorUsername: r.username ?? null } : null;
 }
+
+export async function paymentDetails(ref: string): Promise<{ status: string; amountNgn: number; creatorUsername: string | null; network?: string | null; memo: string } | null> {
+  await expireIfStale(ref);
+  const [r] = await db()`
+    select p.status, p.amount_ngn, p.network, c.username from payments p left join creators c on c.user_id = p.creator_id where p.ref = ${ref}`;
+  return r ? { status: r.status, amountNgn: Number(r.amount_ngn), creatorUsername: r.username ?? null, network: r.network ?? null, memo: ref } : null;
+}

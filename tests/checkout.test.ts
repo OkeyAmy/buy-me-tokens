@@ -46,6 +46,19 @@ test("qty 3 x 500 at rate 1500 stores a locked pending row", async () => {
   expect(await paymentStatus("nope")).toBeNull();
 });
 
+test("paymentDetails returns memo and network alongside status", async () => {
+  const { paymentDetails } = await import("../src/lib/checkout");
+  const { ref } = await startCheckout(input());
+  const details = await paymentDetails(ref);
+  expect(details).toEqual({
+    status: "pending",
+    amountNgn: 1500,
+    creatorUsername: "ada_grill",
+    network: "stellar_usdc",
+    memo: ref,
+  });
+});
+
 test("bad quantity, amount or supporter is rejected", async () => {
   await expect(startCheckout(input({ quantity: 0, amountNgn: 0 }))).rejects.toThrow(CheckoutInvalid);
   await expect(startCheckout(input({ quantity: 51, amountNgn: 25500 }))).rejects.toThrow(CheckoutInvalid);
