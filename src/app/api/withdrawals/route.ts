@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { rejectCrossSite } from "@/lib/http";
 import { requireUser, Unauthorized } from "@/lib/session";
+import { initiateSep24Withdrawal, StellarConfigError, type Sep24InteractiveSession } from "@/lib/stellar";
 import { quoteWithdrawal, STUCK, requestWithdrawal, WithdrawalError, type Method } from "@/lib/withdrawals";
 
 function oops(e: unknown) {
@@ -27,6 +28,22 @@ export async function POST(req: Request) {
     const b = await req.json().catch(() => null);
     if (!b || typeof b !== "object") return NextResponse.json({ error: "Send the withdrawal details." }, { status: 400 });
     const w = await requestWithdrawal(user.id, { method: b.method, amountUsdt: b.amount, code: String(b.code ?? "") });
-    return NextResponse.json({ ok: true, withdrawal: { id: w.id, status: w.status, stuck: (w as unknown as { admin_note?: string }).admin_note === STUCK } });
+    let sep24: Sep24InteractiveSession | null = null;
+    if (w.method === "ngn_bank") {
+      try {
+        sep24 = await initiateSep24Withdrawal({
+          withdrawalId: w.id,
+          amount: w.amount_usdt,
+          anchorDomain: typeof b.anchorDomain === "string" ? b.anchorDomain : undefined,
+        });
+      } catch (err) {
+        if (!(err instanceof StellarConfigError)) throw err;
+      }
+    }
+    return NextResponse.json({
+      ok: true,
+      withdrawal: { id: w.id, status: w.status, stuck: (w as unknown as { admin_note?: string }).admin_note === STUCK },
+      ...(sep24 ? { sep24 } : {}),
+    });
   } catch (e) { return oops(e); }
 }

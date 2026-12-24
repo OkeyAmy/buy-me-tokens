@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
+import { ExternalLink, RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
@@ -11,6 +11,7 @@ import { Tabs } from "@/components/ui/Tabs";
 type StellarDest = { network: "stellar_usdc" | "stellar_xlm"; address: string } | null;
 type Bank = { bankName: string; accountNumber: string; accountName: string } | null;
 type Quote = { feeUsdt: string; receives: string; receivesNgn?: number };
+type Sep24Session = { id: string; url: string; anchorDomain: string; simulated: boolean };
 const input = "w-full rounded-xl border border-line bg-surface-2 px-3 py-2";
 const short = (u: NonNullable<StellarDest>) =>
   `${u.network === "stellar_xlm" ? "Stellar XLM" : "Stellar USDC"} ${u.address.slice(0, 6)}…${u.address.slice(-4)}`;
@@ -37,6 +38,7 @@ export function WithdrawPanel({ available, stellar, bank }: { available: string;
   const [code, setCode] = useState("");
   const [msg, setMsg] = useState("");
   const [notice, setNotice] = useState("");
+  const [sep24Session, setSep24Session] = useState<Sep24Session | null>(null);
   const [busy, setBusy] = useState(false);
 
   const run = async (f: () => Promise<void>) => {
@@ -51,6 +53,17 @@ export function WithdrawPanel({ available, stellar, bank }: { available: string;
   return (
     <>
       {notice && <p role="status" className="mb-3 rounded-xl border border-line bg-surface-2 p-3 text-sm">{notice}</p>}
+      {sep24Session && (
+        <div role="region" aria-label="SEP-24 interactive anchor" className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface-2 p-3 text-sm">
+          <div>
+            <div className="font-medium">SEP-24 anchor session ready ({sep24Session.anchorDomain})</div>
+            <div className="text-muted text-xs">Complete KYC / bank payout details in the anchor window{sep24Session.simulated ? " (practice mode)" : ""}.</div>
+          </div>
+          <a href={sep24Session.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium underline">
+            Open anchor window <ExternalLink size={14} />
+          </a>
+        </div>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         <Card>
           <div className="flex items-center justify-between text-sm text-muted">Available
@@ -139,6 +152,12 @@ export function WithdrawPanel({ available, stellar, bank }: { available: string;
                     <Button disabled={busy || code.length !== 6} onClick={() => run(async () => {
                       const j = await call("/api/withdrawals", "POST", { method, amount, code });
                       const w = j.withdrawal ?? {};
+                      if (j.sep24?.url) {
+                        setSep24Session(j.sep24);
+                        if (typeof window !== "undefined" && typeof window.open === "function") {
+                          window.open(j.sep24.url, "_blank", "noopener,noreferrer");
+                        }
+                      }
                       setNotice(w.status === "failed" ? "Payout failed: nothing was sent and the money is back in your balance."
                         : w.stuck ? "Submitted to Stellar, but the outcome is unclear. Admins have been told and will check Horizon."
                         : "");
