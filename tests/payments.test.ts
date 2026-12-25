@@ -188,3 +188,43 @@ test("ledger failure rolls back the event record; retry credits exactly once", a
   expect(await balance(ada)).toBe("0.950000");
   expect(await handleStellarEvent(e)).toEqual({ handled: false, reason: "duplicate" });
 });
+
+
+test("syncPaymentTipOnChain persists soroban_tx_hash idempotently after settlement", async () => {
+  const { Account, Keypair, rpc, SorobanDataBuilder, StrKey, xdr } = await import("@stellar/stellar-sdk");
+  const { syncPaymentTipOnChain } = await import("../src/lib/payments");
+  const signer = Keypair.random();
+  const contractId = StrKey.encodeContract(Buffer.alloc(32, 9));
+  const ref = await pay();
+  await handleStellarEvent(ev(ref, "stellar_payment_confirmed", "2.50"));
+
+  vi.stubEnv("STELLAR_MODE", "testnet");
+  vi.stubEnv("STELLAR_CONTRACT_ID", contractId);
+  vi.stubEnv("STELLAR_TREASURY_SECRET", signer.secret());
+  const fakeRpc = {
+    getAccount: vi.fn(async (pub: string) => new Account(pub, "10")),
+    simulateTransaction: vi.fn(async () => ({
+      _parsed: true,
+      id: "sim2",
+      latestLedger: 20,
+      minResourceFee: "100",
+      transactionData: new SorobanDataBuilder(),
+      result: { auth: [], retval: xdr.ScVal.scvVoid() },
+      events: [],
+    })),
+    sendTransaction: vi.fn(async () => ({ status: "PENDING", hash: "cd".repeat(32) })),
+    getTransaction: vi.fn(async () => ({ status: rpc.Api.GetTransactionStatus.SUCCESS })),
+  };
+
+  const first = await syncPaymentTipOnChain(ref, { rpcServer: fakeRpc as never, pollIntervalMs: 0 });
+  expect(first).toEqual({ synced: true, txHash: "cd".repeat(32) });
+  const [saved] = await t.sql`select soroban_tx_hash from payments where ref = ${ref}`;
+  expect(saved.soroban_tx_hash).toBe("cd".repeat(32));
+
+  const second = await syncPaymentTipOnChain(ref, { rpcServer: fakeRpc as never, pollIntervalMs: 0 });
+  expect(second).toEqual({ synced: true, txHash: "cd".repeat(32) });
+  expect(fakeRpc.sendTransaction).toHaveBeenCalledTimes(1);
+
+  vi.unstubAllEnvs();
+  vi.stubEnv("STELLAR_MODE", "practice");
+});

@@ -104,6 +104,7 @@ create table if not exists payments (
 alter table payments add column if not exists refund_address text;
 alter table payments add column if not exists refund_network text;
 alter table payments add column if not exists refund_reference text;
+alter table payments add column if not exists soroban_tx_hash text;
 create index if not exists payments_creator_idx on payments(creator_id, status, created_at desc);
 
 create table if not exists group_splits (
