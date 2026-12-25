@@ -4,6 +4,7 @@ import { db } from "./db";
 import { creditGroup } from "./groups";
 import { addEntry } from "./ledger";
 import { feeUsdt, toMicro } from "./money";
+import { recordTipOnChain, type RecordTipOptions } from "./stellar/soroban";
 import { notifyAdmins, settleSendEvent } from "./withdrawals";
 import type { StellarEvent } from "./webhookCrypto";
 
@@ -26,7 +27,8 @@ function positiveUsdc(v: unknown): string | null {
 export async function handleStellarEvent(event: StellarEvent): Promise<Outcome> {
   if (typeof event.event_id !== "string" || !event.event_id) return { handled: false, reason: "unknown_event" };
   const type = event.event_type;
-  return db().begin(async (tx): Promise<Outcome> => {
+  let syncTarget: { ref: string; rawAmount: string; supporterAddress: string | null } | null = null;
+  const outcome = await db().begin(async (tx): Promise<Outcome> => {
     const rec = await tx`
       insert into webhook_events (event_id, event_type, payload) values (${event.event_id}, ${type}, ${tx.json(event as unknown as JSONValue)})
       on conflict (event_id) do nothing returning event_id`;
@@ -63,9 +65,17 @@ export async function handleStellarEvent(event: StellarEvent): Promise<Outcome> 
     else {
       await addEntry(tx, { creatorId: p.creator_id, kind: "credit", amountUsdt: received, ref: `pay:${ref}` });
       await addEntry(tx, { creatorId: p.creator_id, kind: "fee", amountUsdt: `-${feeUsdt(received)}`, ref: `fee:${ref}` });
+      const rawAmt = String(event.meta_data.amount_received ?? "").trim();
+      const sender = typeof event.meta_data.sender === "string" ? event.meta_data.sender : null;
+      syncTarget = { ref, rawAmount: /^\d+(\.\d{1,7})?$/.test(rawAmt) ? rawAmt : received, supporterAddress: sender };
     }
     return { handled: true };
   });
+  if (syncTarget) {
+    const target: { ref: string; rawAmount: string; supporterAddress: string | null } = syncTarget;
+    try { await syncPaymentTipOnChain(target.ref, target); } catch { /* retryable via syncPendingTipsOnChain */ }
+  }
+  return outcome;
 }
 
 export async function expireIfStale(ref: string): Promise<void> {
@@ -77,4 +87,59 @@ export async function expireStale(): Promise<number> {
   const r = await db()`update payments set status = 'expired'
     where status = 'pending' and created_at < now() - make_interval(mins => ${EXPIRY_MIN}) returning ref`;
   return r.length;
+}
+
+
+export async function syncPaymentTipOnChain(
+  ref: string,
+  opts: RecordTipOptions & { rawAmount?: string | null; supporterAddress?: string | null } = {},
+): Promise<{ synced: boolean; txHash: string | null }> {
+  const [row] = await db()`
+    select p.ref, p.status, p.creator_id, p.goal_id::text as goal_id, p.quantity,
+           p.received_usdt::text as received_usdt, p.network, p.soroban_tx_hash,
+           c.username::text as username, c.treat_id
+    from payments p
+    left join creators c on c.user_id = p.creator_id
+    where p.ref = ${ref}`;
+  if (!row || row.status !== "successful" || !row.creator_id || !row.username) {
+    return { synced: false, txHash: null };
+  }
+  if (typeof row.soroban_tx_hash === "string" && row.soroban_tx_hash) {
+    return { synced: true, txHash: row.soroban_tx_hash };
+  }
+  const amount = opts.rawAmount && /^\d+(\.\d{1,7})?$/.test(opts.rawAmount) ? opts.rawAmount : row.received_usdt;
+  if (!amount) return { synced: false, txHash: null };
+
+  const res = await recordTipOnChain(
+    {
+      tipId: row.ref,
+      creatorHandle: row.username,
+      supporterAddress: opts.supporterAddress,
+      treatKind: row.treat_id,
+      quantity: Number(row.quantity ?? 1),
+      amount,
+      assetSymbol: row.network === "stellar_xlm" ? "XLM" : "USDC",
+      goalId: row.goal_id ?? null,
+    },
+    opts,
+  );
+  if (res.synced && res.txHash) {
+    await db()`update payments set soroban_tx_hash = ${res.txHash} where ref = ${ref} and soroban_tx_hash is null`;
+    return { synced: true, txHash: res.txHash };
+  }
+  return { synced: false, txHash: null };
+}
+
+export async function syncPendingTipsOnChain(limit = 25, opts: RecordTipOptions = {}): Promise<number> {
+  const rows = await db()`
+    select ref from payments
+    where status = 'successful' and creator_id is not null and soroban_tx_hash is null
+    order by completed_at asc nulls last, created_at asc
+    limit ${Math.max(1, Math.min(100, limit))}`;
+  let syncedCount = 0;
+  for (const r of rows) {
+    const out = await syncPaymentTipOnChain(String(r.ref), opts);
+    if (out.synced) syncedCount++;
+  }
+  return syncedCount;
 }

@@ -16,6 +16,12 @@ import {
   stellarNetworkFee,
   stellarTxStatus,
   verifyStellarTx,
+  buildRecordTipArgs,
+  hashHandle,
+  hashIdentifier,
+  normalizeTreatSymbol,
+  recordTipOnChain,
+  toStroops,
 } from "@/lib/stellar";
 
 const VALID_G = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
@@ -96,5 +102,84 @@ describe("Practice mode simulation and mainnet guard", () => {
     await expect(
       sendStellarPayment({ token: "USDC", network: "stellar_usdc", to: VALID_G, amount: "1.00" }),
     ).rejects.toThrow(StellarConfigError);
+  });
+});
+
+
+describe("Soroban record_tip helpers and RPC sync", () => {
+  test("converts 7-decimal Stellar amounts to exact stroops and rejects invalid inputs", () => {
+    expect(toStroops("1")).toBe(10_000_000n);
+    expect(toStroops("1.25")).toBe(12_500_000n);
+    expect(toStroops("0.0000001")).toBe(1n);
+    expect(toStroops("42.1234567")).toBe(421_234_567n);
+    expect(() => toStroops("0")).toThrow(StellarFailure);
+    expect(() => toStroops("-5")).toThrow(StellarFailure);
+    expect(() => toStroops("1.12345678")).toThrow(StellarFailure);
+    expect(() => toStroops("abc")).toThrow(StellarFailure);
+  });
+
+  test("hashes creator handles deterministically into 32-byte SHA-256 digests", () => {
+    const h1 = hashHandle("@Ada_Grill");
+    const h2 = hashHandle("ada_grill");
+    expect(h1).toHaveLength(32);
+    expect(h1.equals(h2)).toBe(true);
+    expect(hashIdentifier("REF123")).toHaveLength(32);
+    expect(() => hashHandle("   ")).toThrow(StellarFailure);
+    expect(normalizeTreatSymbol("meathouse-platter")).toBe("meathouse_platter");
+    expect(normalizeTreatSymbol("")).toBe("tokens");
+  });
+
+  test("no-ops cleanly in practice mode or when STELLAR_CONTRACT_ID is unset", async () => {
+    vi.stubEnv("STELLAR_MODE", "practice");
+    expect(
+      await recordTipOnChain({ tipId: "REF1", creatorHandle: "ada_grill", amount: "2.50" }),
+    ).toEqual({ synced: false, txHash: null, reason: "practice" });
+
+    vi.stubEnv("STELLAR_MODE", "testnet");
+    vi.stubEnv("STELLAR_CONTRACT_ID", "");
+    expect(
+      await recordTipOnChain({ tipId: "REF1", creatorHandle: "ada_grill", amount: "2.50" }),
+    ).toEqual({ synced: false, txHash: null, reason: "unconfigured" });
+  });
+
+  test("simulates, assembles, signs, and submits record_tip via Soroban RPC", async () => {
+    const { Account, Keypair, rpc, SorobanDataBuilder, StrKey, xdr } = await import("@stellar/stellar-sdk");
+    const signer = Keypair.random();
+    const contractId = StrKey.encodeContract(Buffer.alloc(32, 7));
+    vi.stubEnv("STELLAR_MODE", "testnet");
+    vi.stubEnv("STELLAR_CONTRACT_ID", contractId);
+    vi.stubEnv("STELLAR_TREASURY_SECRET", signer.secret());
+
+    const args = buildRecordTipArgs(
+      { tipId: "REF99", creatorHandle: "@ada_grill", treatKind: "meat", quantity: 2, amount: "3.5", assetSymbol: "USDC" },
+      signer.publicKey(),
+    );
+    expect(args).toHaveLength(8);
+
+    const fakeRpc = {
+      getAccount: vi.fn(async (pub: string) => new Account(pub, "100")),
+      simulateTransaction: vi.fn(async () => ({
+        _parsed: true,
+        id: "sim1",
+        latestLedger: 10,
+        minResourceFee: "100",
+        transactionData: new SorobanDataBuilder(),
+        result: { auth: [], retval: xdr.ScVal.scvVoid() },
+        events: [],
+      })),
+      sendTransaction: vi.fn(async (signedTx: { signatures: unknown[] }) => {
+        expect(signedTx.signatures).toHaveLength(1);
+        return { status: "PENDING", hash: "ab".repeat(32) };
+      }),
+      getTransaction: vi.fn(async () => ({ status: rpc.Api.GetTransactionStatus.SUCCESS })),
+    };
+
+    const res = await recordTipOnChain(
+      { tipId: "REF99", creatorHandle: "@ada_grill", treatKind: "meat", quantity: 2, amount: "3.5" },
+      { rpcServer: fakeRpc as never, pollAttempts: 2, pollIntervalMs: 0 },
+    );
+    expect(res).toEqual({ synced: true, txHash: "ab".repeat(32) });
+    expect(fakeRpc.simulateTransaction).toHaveBeenCalledTimes(1);
+    expect(fakeRpc.sendTransaction).toHaveBeenCalledTimes(1);
   });
 });
